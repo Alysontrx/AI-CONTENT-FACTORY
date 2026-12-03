@@ -1,7 +1,16 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 
-const PUBLIC_PATHS = ["/login", "/api/telegram/webhook", "/api/health"];
+const PUBLIC_PATHS = [
+  "/login",
+  "/oferta",
+  "/checkout",
+  "/obrigado",
+  "/api/checkout",
+  "/api/ebook",
+  "/api/telegram/webhook",
+  "/api/health",
+];
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;

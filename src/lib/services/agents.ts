@@ -247,6 +247,8 @@ export async function runAgentTask(
       const baseUrl = (
         process.env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1"
       ).replace(/\/+$/, "");
+      const modelToUse =
+        process.env.OPENAI_DEFAULT_MODEL?.trim() || agent.model;
 
       const response = await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
@@ -255,7 +257,7 @@ export async function runAgentTask(
           Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
         },
         body: JSON.stringify({
-          model: agent.model,
+          model: modelToUse,
           temperature: Number(agent.temperature),
           max_tokens: agent.max_tokens,
           messages: [

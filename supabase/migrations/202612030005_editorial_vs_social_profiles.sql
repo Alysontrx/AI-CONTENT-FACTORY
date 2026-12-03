@@ -119,6 +119,10 @@ CREATE TRIGGER trg_enforce_platform_account_approval
   BEFORE INSERT OR UPDATE OF platform_account_id, approval_id ON public.publication_platforms
   FOR EACH ROW EXECUTE FUNCTION public.enforce_platform_account_approval();
 
+-- Update default model for agents to gemini-4-hydrogen
+ALTER TABLE public.ai_agents ALTER COLUMN model SET DEFAULT 'gemini-4-hydrogen';
+UPDATE public.ai_agents SET model = 'gemini-4-hydrogen' WHERE model = 'gpt-4o-mini';
+
 -- 5. Update agent provisioning & workspace seeding for EXACTLY 3 Niches + 6 Social Profiles (3 TikTok + 3 Instagram)
 CREATE OR REPLACE FUNCTION public.provision_default_agents_for_channel(
   p_channel_id uuid,
@@ -143,34 +147,34 @@ BEGIN
   VALUES
     (p_channel_id, 'Pesquisador — ' || p_channel_name, 'researcher',
      'Você é o Pesquisador editorial exclusivo do nicho "' || p_channel_name || '" (' || COALESCE(NULLIF(p_niche,''), 'A definir') || '). Encontre tendências relevantes e indique adaptações para TikTok e Instagram Reels.',
-     'gpt-4o-mini', 0.75, true, 'idle'),
+     'gemini-4-hydrogen', 0.75, true, 'idle'),
     (p_channel_id, 'Estrategista — ' || p_channel_name, 'strategist',
      'Você é o Estrategista editorial do nicho "' || p_channel_name || '". Objetivo: ' || COALESCE(NULLIF(p_objective,''), 'Crescimento') || '. Defina pautas únicas e formatos adaptados para TikTok e Instagram.',
-     'gpt-4o-mini', 0.65, true, 'idle'),
+     'gemini-4-hydrogen', 0.65, true, 'idle'),
     (p_channel_id, 'Roteirista — ' || p_channel_name, 'scriptwriter',
      'Você é o Roteirista editorial do nicho "' || p_channel_name || '". Tom: ' || COALESCE(NULLIF(p_tone,''), 'Neutro') || '. Crie roteiro base + variações de legenda, CTA e hashtags para TikTok e Instagram.' || v_affiliate_rule,
-     'gpt-4o-mini', 0.80, true, 'idle'),
+     'gemini-4-hydrogen', 0.80, true, 'idle'),
     (p_channel_id, 'Diretor Criativo — ' || p_channel_name, 'creative_director',
      'Você é o Diretor Criativo do nicho "' || p_channel_name || '". Defina cenas, capas e identidade visual compatível com TikTok e Instagram Reels.',
-     'gpt-4o-mini', 0.70, true, 'idle'),
+     'gemini-4-hydrogen', 0.70, true, 'idle'),
     (p_channel_id, 'Produtor — ' || p_channel_name, 'producer',
      'Você é o Produtor do nicho "' || p_channel_name || '". Organize a geração do vídeo-base e seus assets.',
-     'gpt-4o-mini', 0.40, true, 'idle'),
+     'gemini-4-hydrogen', 0.40, true, 'idle'),
     (p_channel_id, 'Narrador — ' || p_channel_name, 'narrator',
      'Você é o Narrador do nicho "' || p_channel_name || '". Prepare marcações de entonação e narração.',
-     'gpt-4o-mini', 0.50, true, 'idle'),
+     'gemini-4-hydrogen', 0.50, true, 'idle'),
     (p_channel_id, 'Editor — ' || p_channel_name, 'editor',
      'Você é o Editor do nicho "' || p_channel_name || '". Monte o vídeo-base e prepare cortes/formatos para TikTok e Instagram.',
-     'gpt-4o-mini', 0.40, true, 'idle'),
+     'gemini-4-hydrogen', 0.40, true, 'idle'),
     (p_channel_id, 'Revisor — ' || p_channel_name, 'reviewer',
      'Você é o Revisor do nicho "' || p_channel_name || '". Verifique qualidade, precisão e adequação específica para TikTok e Instagram.' || v_affiliate_rule,
-     'gpt-4o-mini', 0.20, true, 'idle'),
+     'gemini-4-hydrogen', 0.20, true, 'idle'),
     (p_channel_id, 'Publicador — ' || p_channel_name, 'publisher',
      'Você é o Publicador do nicho "' || p_channel_name || '". Prepare metadados por perfil social SOMENTE após aprovação explícita no Telegram.',
-     'gpt-4o-mini', 0.30, true, 'idle'),
+     'gemini-4-hydrogen', 0.30, true, 'idle'),
     (p_channel_id, 'Analista — ' || p_channel_name, 'analyst',
      'Você é o Analista do nicho "' || p_channel_name || '". Acompanhe métricas individuais dos perfis TikTok e Instagram deste nicho.',
-     'gpt-4o-mini', 0.30, true, 'idle')
+     'gemini-4-hydrogen', 0.30, true, 'idle')
   ON CONFLICT (channel_id, role) DO NOTHING;
 
   INSERT INTO public.channel_settings (channel_id, default_platforms)

@@ -20,7 +20,7 @@ export async function GET(request: Request) {
 
     let query = supabase
       .from("videos")
-      .select("*, channels(id, name, niche, color_palette)")
+      .select("*, channels(id, name, niche, color_palette), video_platform_variants(*)")
       .order("created_at", { ascending: false });
 
     if (channelId) {

@@ -13,12 +13,16 @@ export async function GET(request: Request) {
 
     const { searchParams } = new URL(request.url);
     const channelId = searchParams.get("channelId");
+    const platformAccountId = searchParams.get("platformAccountId");
     const days = Number(searchParams.get("days") || "30");
     const sinceDate = new Date(Date.now() - days * 86400_000)
       .toISOString()
       .slice(0, 10);
 
     let channelsQuery = supabase.from("channels").select("id, name, status, color_palette");
+    let socialAccountsQuery = supabase
+      .from("channel_platform_accounts")
+      .select("id, channel_id, platform, profile_name, account_handle, status, is_active");
     let videosQuery = supabase.from("videos").select("id, channel_id, status");
     let pubsQuery = supabase.from("publications").select("id, channel_id, status");
     let dailyQuery = supabase
@@ -35,6 +39,7 @@ export async function GET(request: Request) {
 
     if (channelId) {
       channelsQuery = channelsQuery.eq("id", channelId);
+      socialAccountsQuery = socialAccountsQuery.eq("channel_id", channelId);
       videosQuery = videosQuery.eq("channel_id", channelId);
       pubsQuery = pubsQuery.eq("channel_id", channelId);
       dailyQuery = dailyQuery.eq("channel_id", channelId);
@@ -44,8 +49,13 @@ export async function GET(request: Request) {
       salesQuery = salesQuery.eq("channel_id", channelId);
     }
 
+    if (platformAccountId) {
+      dailyQuery = dailyQuery.eq("platform_account_id", platformAccountId);
+    }
+
     const [
       channelsRes,
+      socialRes,
       videosRes,
       pubsRes,
       dailyRes,
@@ -55,6 +65,7 @@ export async function GET(request: Request) {
       salesRes,
     ] = await Promise.all([
       channelsQuery,
+      socialAccountsQuery,
       videosQuery,
       pubsQuery,
       dailyQuery,
@@ -65,6 +76,7 @@ export async function GET(request: Request) {
     ]);
 
     const channels = channelsRes.data ?? [];
+    const socialAccounts = socialRes.data ?? [];
     const videos = videosRes.data ?? [];
     const pubs = pubsRes.data ?? [];
     const daily = dailyRes.data ?? [];
@@ -89,6 +101,10 @@ export async function GET(request: Request) {
       summary: {
         totalAccounts: channels.length,
         activeAccounts: channels.filter((c) => c.status === "active").length,
+        totalSocialProfiles: socialAccounts.length,
+        connectedSocialProfiles: socialAccounts.filter(
+          (s) => s.status === "connected"
+        ).length,
         videosProduced: videos.length,
         videosPendingApproval: videos.filter((v) => v.status === "pending_approval").length,
         videosPublished: videos.filter((v) => v.status === "published").length,

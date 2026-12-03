@@ -3,6 +3,7 @@ import { encryptSecret, decryptSecret } from "@/lib/crypto/credentials";
 import { createChannelSchema } from "@/lib/services/channels";
 import { runAgentTask } from "@/lib/services/agents";
 import { processApprovalDecision } from "@/lib/services/telegram";
+import { createVideoWithInitialVersion } from "@/lib/services/production";
 import { scheduleApprovedPublication } from "@/lib/services/publications";
 import { getPlatformCapabilities } from "@/lib/services/platforms";
 
@@ -44,6 +45,9 @@ function createMockSupabase(initialData: Record<string, Array<Record<string, unk
       },
       eq(col: string, val: unknown) {
         filters.push((r) => r[col] === val);
+        return builder;
+      },
+      gte() {
         return builder;
       },
       order() {
@@ -254,6 +258,11 @@ describe("AI Content Factory — Multi-Account & Security Suite", () => {
       video_versions: [
         { id: "ver-1", video_id: "vid-1", version_number: 1, status: "pending_approval" },
       ],
+      channel_platform_accounts: [
+        { id: "acc-ig-1", channel_id: "ch-1", platform: "instagram" },
+        { id: "acc-yt-1", channel_id: "ch-1", platform: "youtube" },
+      ],
+      video_platform_variants: [],
       video_approvals: [
         {
           id: "appr-1",
@@ -262,6 +271,9 @@ describe("AI Content Factory — Multi-Account & Security Suite", () => {
           video_version_id: "ver-1",
           version_number: 1,
           requested_platforms: ["instagram", "youtube"],
+          requested_platform_account_ids: ["acc-ig-1", "acc-yt-1"],
+          approved_platform_account_ids: [],
+          rejected_platform_account_ids: [],
           status: "pending",
         },
       ],
@@ -371,5 +383,110 @@ describe("AI Content Factory — Multi-Account & Security Suite", () => {
     const caps = getPlatformCapabilities();
     expect(caps).toHaveLength(3);
     expect(caps.every((c) => c.oauthConfigured === false)).toBe(true);
+  });
+
+  it("produces 1 base video per niche with adapted TikTok and Instagram variants", async () => {
+    const channelUuid = "11111111-1111-4111-8111-111111111111";
+    const mock = createMockSupabase({
+      channel_settings: [{ channel_id: channelUuid, daily_production_limit: 5 }],
+      videos: [],
+      video_versions: [],
+      video_platform_variants: [],
+      channel_platform_accounts: [
+        { id: "acc-tt-1", channel_id: channelUuid, platform: "tiktok", is_active: true, publishing_settings: {} },
+        { id: "acc-ig-1", channel_id: channelUuid, platform: "instagram", is_active: true, publishing_settings: {} },
+      ],
+    });
+
+    const result = await createVideoWithInitialVersion(mock as never, {
+      channel_id: channelUuid,
+      title: "O Mistério do Triângulo",
+      description: "Descubra os fatos reais",
+      caption: "Você sabia disso?",
+      hashtags: ["#misterios", "#curiosidades"],
+      duration_seconds: 48,
+      target_platforms: ["tiktok", "instagram"],
+    });
+
+    expect(result.variants).toHaveLength(2);
+    expect(result.variants.map((v) => v.platform)).toEqual(["tiktok", "instagram"]);
+    expect(result.variants[0].video_version_id).toBe(result.version.id);
+    expect(result.variants[1].video_version_id).toBe(result.version.id);
+    expect(result.variants[0].cta).not.toBe(result.variants[1].cta);
+  });
+
+  it("supports individualized Telegram approval (approve TikTok only, reject Instagram) and blocks publishing to rejected profile", async () => {
+    const mock = createMockSupabase({
+      telegram_users: [
+        { id: "tu-1", telegram_user_id: 999, is_authorized: true, allowed_channel_ids: ["ch-1"] },
+      ],
+      channel_platform_accounts: [
+        { id: "acc-tt-1", channel_id: "ch-1", platform: "tiktok", profile_name: "TikTok Mistérios" },
+        { id: "acc-ig-1", channel_id: "ch-1", platform: "instagram", profile_name: "Instagram Mistérios" },
+      ],
+      videos: [
+        { id: "vid-1", channel_id: "ch-1", current_version: 1, status: "pending_approval" },
+      ],
+      video_versions: [
+        { id: "ver-1", video_id: "vid-1", version_number: 1, status: "pending_approval" },
+      ],
+      video_platform_variants: [
+        { id: "var-tt", video_version_id: "ver-1", platform_account_id: "acc-tt-1", platform: "tiktok" },
+        { id: "var-ig", video_version_id: "ver-1", platform_account_id: "acc-ig-1", platform: "instagram" },
+      ],
+      video_approvals: [
+        {
+          id: "appr-1",
+          channel_id: "ch-1",
+          video_id: "vid-1",
+          video_version_id: "ver-1",
+          version_number: 1,
+          requested_platforms: ["tiktok", "instagram"],
+          requested_platform_account_ids: ["acc-tt-1", "acc-ig-1"],
+          approved_platform_account_ids: [],
+          rejected_platform_account_ids: [],
+          platform_decisions: { "acc-tt-1": "pending", "acc-ig-1": "pending" },
+          status: "pending",
+        },
+      ],
+      approval_events: [],
+      publications: [],
+      publication_platforms: [],
+    });
+
+    // Approve TikTok only
+    const approveTT = await processApprovalDecision(mock as never, {
+      approvalId: "appr-1",
+      decision: "approve_one",
+      platformAccountId: "acc-tt-1",
+      telegramUserId: 999,
+    });
+    expect(approveTT.ok).toBe(true);
+    expect(approveTT.code).toBe("APPROVED_SINGLE_PLATFORM");
+    expect(mock.db.publication_platforms).toHaveLength(1);
+    expect(mock.db.publication_platforms[0].platform_account_id).toBe("acc-tt-1");
+
+    // Reject Instagram
+    const rejectIG = await processApprovalDecision(mock as never, {
+      approvalId: "appr-1",
+      decision: "reject_one",
+      platformAccountId: "acc-ig-1",
+      telegramUserId: 999,
+      reason: "Ajustar capa do Reels",
+    });
+    expect(rejectIG.ok).toBe(true);
+    expect(rejectIG.code).toBe("REJECTED_SINGLE_PLATFORM");
+    expect(mock.db.publication_platforms).toHaveLength(1);
+
+    // Scheduling publication for rejected Instagram profile MUST throw
+    await expect(
+      scheduleApprovedPublication(mock as never, {
+        channelId: "ch-1",
+        videoId: "vid-1",
+        videoVersionId: "ver-1",
+        platformAccountIds: ["acc-ig-1"],
+        scheduledFor: new Date().toISOString(),
+      })
+    ).rejects.toThrow("rejeitado");
   });
 });

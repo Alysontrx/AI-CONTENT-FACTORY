@@ -83,13 +83,36 @@ export interface ChannelPlatformAccount {
   id: string;
   channel_id: string;
   platform: PlatformType;
+  profile_name: string;
   account_handle: string | null;
   external_account_id: string | null;
   status: PlatformConnectionStatus;
+  is_active: boolean;
   scopes: string[];
   permissions: Record<string, unknown>;
+  publishing_settings: Record<string, unknown>;
   last_verified_at: string | null;
   metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VideoPlatformVariant {
+  id: string;
+  channel_id: string;
+  video_id: string;
+  video_version_id: string;
+  platform_account_id: string;
+  platform: PlatformType;
+  caption: string;
+  description: string;
+  hashtags: string[];
+  cta: string;
+  cover_bucket: string;
+  cover_path: string | null;
+  format: string;
+  duration_seconds: number;
+  publish_config: Record<string, unknown>;
   created_at: string;
   updated_at: string;
 }
@@ -173,6 +196,10 @@ export interface VideoApproval {
   version_number: number;
   requested_platforms: PlatformType[];
   approved_platforms: PlatformType[];
+  requested_platform_account_ids: string[];
+  approved_platform_account_ids: string[];
+  rejected_platform_account_ids: string[];
+  platform_decisions: Record<string, "approved" | "rejected" | "pending">;
   status: ApprovalStatus;
   decided_by_telegram_user_id: number | null;
   decided_by_profile_id: string | null;
@@ -205,6 +232,8 @@ export interface PublicationPlatform {
   video_id: string;
   platform: PlatformType;
   platform_account_id: string | null;
+  variant_id: string | null;
+  approval_id: string | null;
   external_post_id: string | null;
   external_post_url: string | null;
   status: "scheduled" | "publishing" | "published" | "failed" | "cancelled";

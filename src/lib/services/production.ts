@@ -1,6 +1,24 @@
 import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { PlatformType, Video, VideoVersion } from "@/lib/types/database";
+import type {
+  PlatformType,
+  Video,
+  VideoPlatformVariant,
+  VideoVersion,
+} from "@/lib/types/database";
+
+export const platformVariantInputSchema = z.object({
+  platform_account_id: z.string().uuid(),
+  platform: z.enum(["instagram", "tiktok", "youtube"]),
+  caption: z.string().max(2200).default(""),
+  description: z.string().max(2000).default(""),
+  hashtags: z.array(z.string()).default([]),
+  cta: z.string().max(300).default(""),
+  cover_path: z.string().nullable().optional(),
+  format: z.string().default("9:16"),
+  duration_seconds: z.number().int().min(1).max(3600).default(45),
+  publish_config: z.record(z.string(), z.unknown()).default({}),
+});
 
 export const createVideoSchema = z.object({
   channel_id: z.string().uuid("channel_id inválido"),
@@ -15,7 +33,8 @@ export const createVideoSchema = z.object({
   target_platforms: z
     .array(z.enum(["instagram", "tiktok", "youtube"]))
     .min(1)
-    .default(["instagram", "tiktok", "youtube"]),
+    .default(["tiktok", "instagram"]),
+  variants: z.array(platformVariantInputSchema).optional(),
 });
 
 export async function checkChannelProductionLimit(
@@ -49,7 +68,11 @@ export async function checkChannelProductionLimit(
 export async function createVideoWithInitialVersion(
   supabase: SupabaseClient,
   input: z.infer<typeof createVideoSchema>
-): Promise<{ video: Video; version: VideoVersion }> {
+): Promise<{
+  video: Video;
+  version: VideoVersion;
+  variants: VideoPlatformVariant[];
+}> {
   const parsed = createVideoSchema.parse(input);
 
   const limitCheck = await checkChannelProductionLimit(supabase, parsed.channel_id);
@@ -100,9 +123,79 @@ export async function createVideoWithInitialVersion(
     throw new Error(`Erro ao criar versão do vídeo: ${versionError?.message}`);
   }
 
+  // Generate platform-adapted variants for each active social profile of this editorial niche
+  const createdVariants: VideoPlatformVariant[] = [];
+  if (parsed.variants && parsed.variants.length > 0) {
+    for (const v of parsed.variants) {
+      const { data: variant } = await supabase
+        .from("video_platform_variants")
+        .upsert(
+          {
+            channel_id: parsed.channel_id,
+            video_id: video.id,
+            video_version_id: version.id,
+            platform_account_id: v.platform_account_id,
+            platform: v.platform,
+            caption: v.caption || parsed.caption,
+            description: v.description || parsed.description,
+            hashtags: v.hashtags.length > 0 ? v.hashtags : parsed.hashtags,
+            cta: v.cta,
+            cover_path:
+              v.cover_path ??
+              `${parsed.channel_id}/${video.id}/v1/cover-${v.platform}.jpg`,
+            format: v.format,
+            duration_seconds: v.duration_seconds || parsed.duration_seconds,
+            publish_config: v.publish_config,
+          },
+          { onConflict: "video_version_id,platform_account_id" }
+        )
+        .select("*")
+        .single();
+      if (variant) createdVariants.push(variant as VideoPlatformVariant);
+    }
+  } else {
+    // Auto-create default adapted variants for the channel's active social profiles
+    const { data: socialAccounts } = await supabase
+      .from("channel_platform_accounts")
+      .select("id, platform, publishing_settings")
+      .eq("channel_id", parsed.channel_id)
+      .eq("is_active", true);
+
+    for (const acc of socialAccounts ?? []) {
+      const isTikTok = acc.platform === "tiktok";
+      const defaultCta = isTikTok
+        ? "Siga para mais e comente o que achou!"
+        : "Salve este Reels e compartilhe nos Stories!";
+      const { data: variant } = await supabase
+        .from("video_platform_variants")
+        .upsert(
+          {
+            channel_id: parsed.channel_id,
+            video_id: video.id,
+            video_version_id: version.id,
+            platform_account_id: acc.id,
+            platform: acc.platform,
+            caption: parsed.caption,
+            description: parsed.description,
+            hashtags: parsed.hashtags,
+            cta: defaultCta,
+            cover_path: `${parsed.channel_id}/${video.id}/v1/cover-${acc.platform}.jpg`,
+            format: "9:16",
+            duration_seconds: parsed.duration_seconds,
+            publish_config: acc.publishing_settings ?? {},
+          },
+          { onConflict: "video_version_id,platform_account_id" }
+        )
+        .select("*")
+        .single();
+      if (variant) createdVariants.push(variant as VideoPlatformVariant);
+    }
+  }
+
   return {
     video: video as Video,
     version: version as VideoVersion,
+    variants: createdVariants,
   };
 }
 

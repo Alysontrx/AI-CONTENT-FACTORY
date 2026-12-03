@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { PlatformType } from "@/lib/types/database";
+import type { ChannelPlatformAccount, PlatformType } from "@/lib/types/database";
 
 const TELEGRAM_MAX_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB Telegram Bot API limit
 
@@ -34,10 +34,11 @@ export async function sendVideoForTelegramApproval(
     channelId: string;
     videoId: string;
     videoVersionId: string;
+    platformAccountIds?: string[];
     signedVideoUrl?: string | null;
   }
 ) {
-  const [{ data: channel }, { data: video }, { data: version }] =
+  const [{ data: channel }, { data: video }, { data: version }, { data: socialAccounts }, { data: variants }] =
     await Promise.all([
       supabase.from("channels").select("*").eq("id", params.channelId).single(),
       supabase
@@ -52,10 +53,36 @@ export async function sendVideoForTelegramApproval(
         .eq("id", params.videoVersionId)
         .eq("video_id", params.videoId)
         .single(),
+      supabase
+        .from("channel_platform_accounts")
+        .select("*")
+        .eq("channel_id", params.channelId)
+        .eq("is_active", true),
+      supabase
+        .from("video_platform_variants")
+        .select("*")
+        .eq("video_version_id", params.videoVersionId),
     ]);
 
   if (!channel || !video || !version) {
     throw new Error("Conta, vídeo ou versão não encontrados.");
+  }
+
+  const targetAccounts = ((socialAccounts ?? []) as ChannelPlatformAccount[]).filter(
+    (acc) =>
+      params.platformAccountIds && params.platformAccountIds.length > 0
+        ? params.platformAccountIds.includes(acc.id)
+        : (video.target_platforms || []).includes(acc.platform)
+  );
+
+  const requestedAccountIds = targetAccounts.map((a) => a.id);
+  const requestedPlatforms = Array.from(
+    new Set(targetAccounts.map((a) => a.platform))
+  ) as PlatformType[];
+
+  const initialDecisions: Record<string, "pending"> = {};
+  for (const accId of requestedAccountIds) {
+    initialDecisions[accId] = "pending";
   }
 
   // Create approval record first (pending)
@@ -66,7 +93,12 @@ export async function sendVideoForTelegramApproval(
       video_id: video.id,
       video_version_id: version.id,
       version_number: version.version_number,
-      requested_platforms: video.target_platforms,
+      requested_platforms:
+        requestedPlatforms.length > 0 ? requestedPlatforms : video.target_platforms,
+      requested_platform_account_ids: requestedAccountIds,
+      approved_platform_account_ids: [],
+      rejected_platform_account_ids: [],
+      platform_decisions: initialDecisions,
       status: "pending",
     })
     .select("*")
@@ -94,7 +126,8 @@ export async function sendVideoForTelegramApproval(
       event_type: "sent_to_telegram",
       payload: {
         version_number: version.version_number,
-        requested_platforms: video.target_platforms,
+        requested_platforms: requestedPlatforms,
+        requested_platform_account_ids: requestedAccountIds,
       },
     }),
   ]);
@@ -115,6 +148,14 @@ export async function sendVideoForTelegramApproval(
     ? `\n🔗 <b>Afiliado:</b> ${video.affiliate_link}`
     : "";
 
+  const destinationLines = targetAccounts.map((acc) => {
+    const variant = (variants ?? []).find((v) => v.platform_account_id === acc.id);
+    const label = acc.profile_name || `${acc.platform.toUpperCase()}`;
+    const handle = acc.account_handle ? ` (${acc.account_handle})` : " (OAuth pendente)";
+    const ctaNote = variant?.cta ? ` • CTA: ${variant.cta}` : "";
+    return `  • <b>${acc.platform.toUpperCase()}</b>: ${label}${handle}${ctaNote}`;
+  });
+
   const caption = [
     `🎬 <b>APROVAÇÃO DE VÍDEO — ${channel.name}</b>`,
     `📌 <b>Nicho:</b> ${channel.niche || "Não definido"}`,
@@ -122,24 +163,40 @@ export async function sendVideoForTelegramApproval(
     `📝 <b>Título:</b> ${video.title}`,
     `📄 <b>Descrição:</b> ${video.description || "—"}`,
     `⏱️ <b>Duração:</b> ${version.duration_seconds || video.duration_seconds}s`,
-    `📱 <b>Plataformas:</b> ${(video.target_platforms || []).join(", ")}`,
-    `💬 <b>Legenda:</b> ${video.caption || "—"}`,
+    `🎯 <b>Destinos exatos (${targetAccounts.length}):</b>`,
+    ...destinationLines,
+    `💬 <b>Legenda base:</b> ${video.caption || "—"}`,
     hashtagsText ? `🏷️ <b>Hashtags:</b> ${hashtagsText}` : "",
     affiliateText,
   ]
     .filter(Boolean)
     .join("\n");
 
+  const perAccountRows = targetAccounts.map((acc) => {
+    const shortLabel = acc.platform === "tiktok" ? "TikTok" : acc.platform === "instagram" ? "Instagram" : acc.platform;
+    return [
+      {
+        text: `✅ Aprovar ${shortLabel}`,
+        callback_data: `approve_one:${approval.id}:${acc.id}`,
+      },
+      {
+        text: `❌ Rejeitar ${shortLabel}`,
+        callback_data: `reject_one:${approval.id}:${acc.id}`,
+      },
+    ];
+  });
+
   const replyMarkup = {
     inline_keyboard: [
       [
         {
-          text: "✅ APROVAR E PUBLICAR",
+          text: "✅ APROVAR TODOS OS DESTINOS",
           callback_data: `approve:${approval.id}`,
         },
       ],
+      ...perAccountRows,
       [
-        { text: "❌ REJEITAR", callback_data: `reject:${approval.id}` },
+        { text: "❌ REJEITAR TODOS", callback_data: `reject:${approval.id}` },
         {
           text: "✏️ SOLICITAR ALTERAÇÕES",
           callback_data: `changes:${approval.id}`,
@@ -160,11 +217,12 @@ export async function sendVideoForTelegramApproval(
       reply_markup: replyMarkup,
     });
   } else {
-    const linkNotice = exceedsLimit && params.signedVideoUrl
-      ? `\n\n⚠️ Arquivo acima de 50MB. <a href="${params.signedVideoUrl}">Abrir vídeo temporário protegido</a>`
-      : params.signedVideoUrl
-      ? `\n\n🎥 <a href="${params.signedVideoUrl}">Visualizar vídeo</a>`
-      : "\n\nℹ️ Vídeo armazenado no Storage (sem URL assinada gerada).";
+    const linkNotice =
+      exceedsLimit && params.signedVideoUrl
+        ? `\n\n⚠️ Arquivo acima de 50MB. <a href="${params.signedVideoUrl}">Abrir vídeo temporário protegido</a>`
+        : params.signedVideoUrl
+        ? `\n\n🎥 <a href="${params.signedVideoUrl}">Visualizar vídeo</a>`
+        : "\n\nℹ️ Vídeo armazenado no Storage (sem URL assinada gerada).";
 
     apiResult = await callTelegramApi("sendMessage", {
       chat_id: chatId,
@@ -193,18 +251,19 @@ export async function sendVideoForTelegramApproval(
 }
 
 /**
- * Processes an approval decision (from Telegram webhook or authenticated dashboard).
+ * Processes an approval decision (all destinations or a specific social profile).
  * Enforces:
- * 1. Authorized user check
+ * 1. Authorized Telegram user check
  * 2. Exact video + version match
  * 3. Idempotency (never duplicates publications)
- * 4. Explicit approval required before creating publications
+ * 4. Explicit approval required per social profile before creating publication_platforms
  */
 export async function processApprovalDecision(
   supabase: SupabaseClient,
   params: {
     approvalId: string;
-    decision: "approve" | "reject" | "changes";
+    decision: "approve" | "reject" | "changes" | "approve_one" | "reject_one";
+    platformAccountId?: string;
     telegramUserId?: number;
     profileId?: string;
     reason?: string;
@@ -242,7 +301,10 @@ export async function processApprovalDecision(
         video_version_id: approval.video_version_id,
         event_type: "unauthorized_attempt",
         actor_telegram_user_id: params.telegramUserId,
-        payload: { decision: params.decision },
+        payload: {
+          decision: params.decision,
+          platformAccountId: params.platformAccountId,
+        },
       });
 
       return {
@@ -253,8 +315,223 @@ export async function processApprovalDecision(
     }
   }
 
-  // Idempotency guard: never re-approve or duplicate publications
-  if (approval.status === "approved" && params.decision === "approve") {
+  // Validate current video version matches the approval version
+  const { data: video } = await supabase
+    .from("videos")
+    .select("*")
+    .eq("id", approval.video_id)
+    .eq("channel_id", approval.channel_id)
+    .single();
+
+  if (!video || video.current_version !== approval.version_number) {
+    throw new Error(
+      "Esta aprovação pertence a uma versão desatualizada do vídeo e não pode ser reutilizada."
+    );
+  }
+
+  const now = new Date().toISOString();
+  const requestedAccountIds: string[] = approval.requested_platform_account_ids ?? [];
+  const currentApprovedIds: string[] = approval.approved_platform_account_ids ?? [];
+  const currentRejectedIds: string[] = approval.rejected_platform_account_ids ?? [];
+  const platformDecisions: Record<string, string> = {
+    ...(approval.platform_decisions ?? {}),
+  };
+
+  // Individual destination approval / rejection
+  if (params.decision === "approve_one" || params.decision === "reject_one") {
+    if (!params.platformAccountId) {
+      throw new Error("platformAccountId é obrigatório para aprovação individual.");
+    }
+    const targetAccId = params.platformAccountId;
+
+    if (
+      params.decision === "approve_one" &&
+      currentApprovedIds.includes(targetAccId)
+    ) {
+      await supabase.from("approval_events").insert({
+        approval_id: approval.id,
+        channel_id: approval.channel_id,
+        video_id: approval.video_id,
+        video_version_id: approval.video_version_id,
+        event_type: "duplicate_blocked",
+        actor_telegram_user_id: params.telegramUserId ?? null,
+        actor_profile_id: params.profileId ?? null,
+        payload: { platformAccountId: targetAccId },
+      });
+      return {
+        ok: true,
+        code: "ALREADY_APPROVED_IDEMPOTENT" as const,
+        message: "Este perfil social já foi aprovado (idempotência garantida).",
+      };
+    }
+
+    const { data: targetAccount } = await supabase
+      .from("channel_platform_accounts")
+      .select("id, platform, profile_name")
+      .eq("id", targetAccId)
+      .eq("channel_id", approval.channel_id)
+      .single();
+
+    if (!targetAccount) {
+      throw new Error("Perfil social não pertence a este nicho/conta.");
+    }
+
+    if (params.decision === "approve_one") {
+      const nextApprovedIds = Array.from(new Set([...currentApprovedIds, targetAccId]));
+      const nextRejectedIds = currentRejectedIds.filter((id) => id !== targetAccId);
+      platformDecisions[targetAccId] = "approved";
+
+      await supabase
+        .from("video_approvals")
+        .update({
+          status: "approved",
+          approved_platform_account_ids: nextApprovedIds,
+          rejected_platform_account_ids: nextRejectedIds,
+          platform_decisions: platformDecisions,
+          decided_by_telegram_user_id: params.telegramUserId ?? null,
+          decided_by_profile_id: params.profileId ?? null,
+          decided_at: now,
+        })
+        .eq("id", approval.id);
+
+      await Promise.all([
+        supabase
+          .from("videos")
+          .update({ status: "scheduled" })
+          .eq("id", approval.video_id)
+          .eq("channel_id", approval.channel_id),
+        supabase
+          .from("video_versions")
+          .update({ status: "approved" })
+          .eq("id", approval.video_version_id),
+        supabase.from("approval_events").insert({
+          approval_id: approval.id,
+          channel_id: approval.channel_id,
+          video_id: approval.video_id,
+          video_version_id: approval.video_version_id,
+          event_type: "approved",
+          actor_telegram_user_id: params.telegramUserId ?? null,
+          actor_profile_id: params.profileId ?? null,
+          payload: {
+            scope: "single_profile",
+            platform_account_id: targetAccId,
+            platform: targetAccount.platform,
+          },
+        }),
+      ]);
+
+      const idempotencyKey = `pub:${approval.channel_id}:${approval.video_id}:v${approval.version_number}`;
+      const { data: pub, error: pubErr } = await supabase
+        .from("publications")
+        .upsert(
+          {
+            channel_id: approval.channel_id,
+            video_id: approval.video_id,
+            video_version_id: approval.video_version_id,
+            approval_id: approval.id,
+            status: "scheduled",
+            scheduled_for: now,
+            idempotency_key: idempotencyKey,
+          },
+          { onConflict: "idempotency_key" }
+        )
+        .select("*")
+        .single();
+
+      if (pubErr || !pub) {
+        throw new Error(`Erro ao agendar publicação: ${pubErr?.message}`);
+      }
+
+      const { data: variant } = await supabase
+        .from("video_platform_variants")
+        .select("id")
+        .eq("video_version_id", approval.video_version_id)
+        .eq("platform_account_id", targetAccId)
+        .maybeSingle();
+
+      await supabase.from("publication_platforms").upsert(
+        {
+          publication_id: pub.id,
+          channel_id: approval.channel_id,
+          video_id: approval.video_id,
+          platform: targetAccount.platform,
+          platform_account_id: targetAccId,
+          variant_id: variant?.id ?? null,
+          approval_id: approval.id,
+          status: "scheduled",
+          scheduled_for: now,
+        },
+        { onConflict: "platform_account_id,video_id" }
+      );
+
+      return {
+        ok: true,
+        code: "APPROVED_SINGLE_PLATFORM" as const,
+        publication: pub,
+        message: `Perfil ${targetAccount.profile_name || targetAccount.platform} aprovado e agendado.`,
+      };
+    }
+
+    // reject_one
+    const nextRejectedIds = Array.from(new Set([...currentRejectedIds, targetAccId]));
+    const nextApprovedIds = currentApprovedIds.filter((id) => id !== targetAccId);
+    platformDecisions[targetAccId] = "rejected";
+
+    const allRejected =
+      requestedAccountIds.length > 0 &&
+      requestedAccountIds.every((id) => nextRejectedIds.includes(id));
+
+    await supabase
+      .from("video_approvals")
+      .update({
+        status: allRejected ? "rejected" : approval.status,
+        approved_platform_account_ids: nextApprovedIds,
+        rejected_platform_account_ids: nextRejectedIds,
+        platform_decisions: platformDecisions,
+        decision_reason: params.reason || "Perfil rejeitado individualmente",
+        decided_by_telegram_user_id: params.telegramUserId ?? null,
+        decided_by_profile_id: params.profileId ?? null,
+        decided_at: now,
+      })
+      .eq("id", approval.id);
+
+    if (allRejected) {
+      await supabase
+        .from("videos")
+        .update({ status: "rejected" })
+        .eq("id", approval.video_id)
+        .eq("channel_id", approval.channel_id);
+    }
+
+    await supabase.from("approval_events").insert({
+      approval_id: approval.id,
+      channel_id: approval.channel_id,
+      video_id: approval.video_id,
+      video_version_id: approval.video_version_id,
+      event_type: "rejected",
+      actor_telegram_user_id: params.telegramUserId ?? null,
+      actor_profile_id: params.profileId ?? null,
+      payload: {
+        scope: "single_profile",
+        platform_account_id: targetAccId,
+        platform: targetAccount.platform,
+        reason: params.reason || "Rejeitado",
+      },
+    });
+
+    return {
+      ok: true,
+      code: "REJECTED_SINGLE_PLATFORM" as const,
+      message: `Perfil ${targetAccount.profile_name || targetAccount.platform} rejeitado. Publicação bloqueada para este destino.`,
+    };
+  }
+
+  // Idempotency guard for full-approval
+  if (
+    approval.status === "approved" &&
+    params.decision === "approve" &&
+    requestedAccountIds.every((id) => currentApprovedIds.includes(id))
+  ) {
     await supabase.from("approval_events").insert({
       approval_id: approval.id,
       channel_id: approval.channel_id,
@@ -273,24 +550,14 @@ export async function processApprovalDecision(
     };
   }
 
-  // Validate current video version matches the approval version
-  const { data: video } = await supabase
-    .from("videos")
-    .select("*")
-    .eq("id", approval.video_id)
-    .eq("channel_id", approval.channel_id)
-    .single();
-
-  if (!video || video.current_version !== approval.version_number) {
-    throw new Error(
-      "Esta aprovação pertence a uma versão desatualizada do vídeo e não pode ser reutilizada."
-    );
-  }
-
-  const now = new Date().toISOString();
-
   if (params.decision === "approve") {
     const approvedPlatforms = (approval.requested_platforms || []) as PlatformType[];
+    const toApproveAccountIds = requestedAccountIds.filter(
+      (id) => !currentRejectedIds.includes(id)
+    );
+    for (const accId of toApproveAccountIds) {
+      platformDecisions[accId] = "approved";
+    }
     const idempotencyKey = `pub:${approval.channel_id}:${approval.video_id}:v${approval.version_number}`;
 
     await supabase
@@ -298,6 +565,8 @@ export async function processApprovalDecision(
       .update({
         status: "approved",
         approved_platforms: approvedPlatforms,
+        approved_platform_account_ids: toApproveAccountIds,
+        platform_decisions: platformDecisions,
         decided_by_telegram_user_id: params.telegramUserId ?? null,
         decided_by_profile_id: params.profileId ?? null,
         decided_at: now,
@@ -323,11 +592,13 @@ export async function processApprovalDecision(
         event_type: "approved",
         actor_telegram_user_id: params.telegramUserId ?? null,
         actor_profile_id: params.profileId ?? null,
-        payload: { approved_platforms: approvedPlatforms },
+        payload: {
+          approved_platforms: approvedPlatforms,
+          approved_platform_account_ids: toApproveAccountIds,
+        },
       }),
     ]);
 
-    // Create publication idempotently (protected by DB trigger trg_enforce_publication_approval)
     const { data: pub, error: pubErr } = await supabase
       .from("publications")
       .upsert(
@@ -345,22 +616,38 @@ export async function processApprovalDecision(
       .select("*")
       .single();
 
-    if (pubErr) {
-      throw new Error(`Erro ao agendar publicação após aprovação: ${pubErr.message}`);
+    if (pubErr || !pub) {
+      throw new Error(`Erro ao agendar publicação após aprovação: ${pubErr?.message}`);
     }
 
-    if (pub && approvedPlatforms.length > 0) {
-      for (const platform of approvedPlatforms) {
+    if (toApproveAccountIds.length > 0) {
+      const { data: accounts } = await supabase
+        .from("channel_platform_accounts")
+        .select("id, platform")
+        .eq("channel_id", approval.channel_id);
+
+      const { data: variants } = await supabase
+        .from("video_platform_variants")
+        .select("id, platform_account_id")
+        .eq("video_version_id", approval.video_version_id);
+
+      for (const accId of toApproveAccountIds) {
+        const acc = (accounts ?? []).find((a) => a.id === accId);
+        if (!acc) continue;
+        const variant = (variants ?? []).find((v) => v.platform_account_id === accId);
         await supabase.from("publication_platforms").upsert(
           {
             publication_id: pub.id,
             channel_id: approval.channel_id,
             video_id: approval.video_id,
-            platform,
+            platform: acc.platform,
+            platform_account_id: acc.id,
+            variant_id: variant?.id ?? null,
+            approval_id: approval.id,
             status: "scheduled",
             scheduled_for: now,
           },
-          { onConflict: "channel_id,video_id,platform" }
+          { onConflict: "platform_account_id,video_id" }
         );
       }
     }
@@ -369,16 +656,22 @@ export async function processApprovalDecision(
       ok: true,
       code: "APPROVED" as const,
       publication: pub,
-      message: "Vídeo aprovado e encaminhado para fila de publicação.",
+      message: "Vídeo aprovado para todos os destinos selecionados e encaminhado para publicação.",
     };
   }
 
   if (params.decision === "reject") {
+    for (const accId of requestedAccountIds) {
+      platformDecisions[accId] = "rejected";
+    }
     await Promise.all([
       supabase
         .from("video_approvals")
         .update({
           status: "rejected",
+          approved_platform_account_ids: [],
+          rejected_platform_account_ids: requestedAccountIds,
+          platform_decisions: platformDecisions,
           decision_reason: params.reason || "Rejeitado na revisão",
           decided_by_telegram_user_id: params.telegramUserId ?? null,
           decided_by_profile_id: params.profileId ?? null,

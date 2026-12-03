@@ -2,8 +2,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { PlatformType } from "@/lib/types/database";
 
 /**
- * Validates that a video has an explicit 'approved' video_approval matching
- * the exact channel_id, video_id, and video_version_id before scheduling/publishing.
+ * Validates that a video + version + specific social profile (if given)
+ * has an explicit 'approved' video_approval before scheduling/publishing.
  */
 export async function assertExplicitApproval(
   supabase: SupabaseClient,
@@ -11,6 +11,7 @@ export async function assertExplicitApproval(
     channelId: string;
     videoId: string;
     videoVersionId: string;
+    platformAccountId?: string;
   }
 ) {
   const { data: approval, error } = await supabase
@@ -30,6 +31,21 @@ export async function assertExplicitApproval(
     );
   }
 
+  if (params.platformAccountId) {
+    const rejectedIds: string[] = approval.rejected_platform_account_ids ?? [];
+    const approvedIds: string[] = approval.approved_platform_account_ids ?? [];
+    if (rejectedIds.includes(params.platformAccountId)) {
+      throw new Error(
+        "Publicação bloqueada: este perfil social foi rejeitado na aprovação."
+      );
+    }
+    if (approvedIds.length > 0 && !approvedIds.includes(params.platformAccountId)) {
+      throw new Error(
+        "Publicação bloqueada: este perfil social não foi aprovado."
+      );
+    }
+  }
+
   return approval;
 }
 
@@ -39,16 +55,30 @@ export async function scheduleApprovedPublication(
     channelId: string;
     videoId: string;
     videoVersionId: string;
-    platforms: PlatformType[];
+    platformAccountIds?: string[];
+    platforms?: PlatformType[];
     scheduledFor: string;
   }
 ) {
-  // Rule 1: Never publish or schedule without explicit approval
   const approval = await assertExplicitApproval(supabase, {
     channelId: params.channelId,
     videoId: params.videoId,
     videoVersionId: params.videoVersionId,
   });
+
+  const targetAccountIds =
+    params.platformAccountIds && params.platformAccountIds.length > 0
+      ? params.platformAccountIds
+      : (approval.approved_platform_account_ids as string[]) ?? [];
+
+  for (const accId of targetAccountIds) {
+    await assertExplicitApproval(supabase, {
+      channelId: params.channelId,
+      videoId: params.videoId,
+      videoVersionId: params.videoVersionId,
+      platformAccountId: accId,
+    });
+  }
 
   const idempotencyKey = `pub:${params.channelId}:${params.videoId}:v${approval.version_number}`;
 
@@ -73,26 +103,37 @@ export async function scheduleApprovedPublication(
     throw new Error(`Erro ao agendar publicação: ${pubError?.message}`);
   }
 
-  for (const platform of params.platforms) {
-    await supabase.from("publication_platforms").upsert(
-      {
-        publication_id: publication.id,
-        channel_id: params.channelId,
-        video_id: params.videoId,
-        platform,
-        status: "scheduled",
-        scheduled_for: params.scheduledFor,
-      },
-      { onConflict: "channel_id,video_id,platform" }
-    );
+  if (targetAccountIds.length > 0) {
+    const { data: accounts } = await supabase
+      .from("channel_platform_accounts")
+      .select("id, platform")
+      .eq("channel_id", params.channelId);
+
+    for (const accId of targetAccountIds) {
+      const acc = (accounts ?? []).find((a) => a.id === accId);
+      if (!acc) continue;
+      await supabase.from("publication_platforms").upsert(
+        {
+          publication_id: publication.id,
+          channel_id: params.channelId,
+          video_id: params.videoId,
+          platform: acc.platform,
+          platform_account_id: acc.id,
+          approval_id: approval.id,
+          status: "scheduled",
+          scheduled_for: params.scheduledFor,
+        },
+        { onConflict: "platform_account_id,video_id" }
+      );
+    }
   }
 
   await supabase.from("publication_logs").insert({
     publication_id: publication.id,
     channel_id: params.channelId,
     level: "info",
-    message: `Publicação agendada para ${params.scheduledFor} nas plataformas: ${params.platforms.join(", ")}.`,
-    details: { approval_id: approval.id, platforms: params.platforms },
+    message: `Publicação agendada para ${params.scheduledFor}.`,
+    details: { approval_id: approval.id, platform_account_ids: targetAccountIds },
   });
 
   return publication;

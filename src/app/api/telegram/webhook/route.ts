@@ -67,9 +67,14 @@ export async function POST(request: Request) {
     }
 
     const dataStr = cq.data ?? "";
-    const [action, approvalId] = dataStr.split(":");
+    const [action, approvalId, platformAccountId] = dataStr.split(":");
 
-    if (!approvalId || !["approve", "reject", "changes"].includes(action)) {
+    if (
+      !approvalId ||
+      !["approve", "reject", "changes", "approve_one", "reject_one"].includes(
+        action
+      )
+    ) {
       await answerCallback(cq.id, "Ação inválida.");
       return NextResponse.json({ ok: true });
     }
@@ -77,7 +82,13 @@ export async function POST(request: Request) {
     try {
       const result = await processApprovalDecision(supabase, {
         approvalId,
-        decision: action as "approve" | "reject" | "changes",
+        decision: action as
+          | "approve"
+          | "reject"
+          | "changes"
+          | "approve_one"
+          | "reject_one",
+        platformAccountId,
         telegramUserId: cq.from.id,
       });
 

@@ -16,7 +16,7 @@ import {
 import type { TelegramUser, VideoApproval } from "@/lib/types/database";
 
 export default function AprovacoesPage() {
-  const { selectedChannelId } = useChannelContext();
+  const { socialAccounts, selectedChannelId } = useChannelContext();
   const [approvals, setApprovals] = useState<
     Array<
       VideoApproval & {
@@ -53,18 +53,19 @@ export default function AprovacoesPage() {
 
   async function decide(
     approvalId: string,
-    decision: "approve" | "reject" | "changes"
+    decision: "approve" | "reject" | "changes" | "approve_one" | "reject_one",
+    platformAccountId?: string
   ) {
     setFeedback(null);
     const reason =
-      decision !== "approve"
+      decision === "reject" || decision === "changes" || decision === "reject_one"
         ? window.prompt("Informe o motivo ou alterações solicitadas:") || ""
         : undefined;
 
     const res = await fetch("/api/approvals", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ approvalId, decision, reason }),
+      body: JSON.stringify({ approvalId, decision, platformAccountId, reason }),
     });
     const data = await res.json();
     setFeedback(data.message || data.error);
@@ -140,27 +141,62 @@ export default function AprovacoesPage() {
                     </p>
                   </div>
                   {ap.status === "pending" && (
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        size="sm"
-                        onClick={() => decide(ap.id, "approve")}
-                      >
-                        Aprovar e Publicar
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => decide(ap.id, "changes")}
-                      >
-                        Solicitar Alterações
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        onClick={() => decide(ap.id, "reject")}
-                      >
-                        Rejeitar
-                      </Button>
+                    <div className="flex flex-col items-end gap-2">
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          size="sm"
+                          onClick={() => decide(ap.id, "approve")}
+                        >
+                          Aprovar Todos
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => decide(ap.id, "changes")}
+                        >
+                          Solicitar Alterações
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => decide(ap.id, "reject")}
+                        >
+                          Rejeitar Todos
+                        </Button>
+                      </div>
+                      {(ap.requested_platform_account_ids ?? []).length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {(ap.requested_platform_account_ids ?? []).map((accId) => {
+                            const acc = socialAccounts.find((s) => s.id === accId);
+                            const label = acc
+                              ? `${acc.platform.toUpperCase()}`
+                              : accId.slice(0, 6);
+                            const dec = ap.platform_decisions?.[accId] ?? "pending";
+                            return (
+                              <div
+                                key={accId}
+                                className="flex items-center gap-1 rounded border border-zinc-800 px-2 py-1 text-[11px]"
+                              >
+                                <span className="text-zinc-300">{label}: {dec}</span>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => decide(ap.id, "approve_one", accId)}
+                                >
+                                  ✅
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => decide(ap.id, "reject_one", accId)}
+                                >
+                                  ❌
+                                </Button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   )}
                 </CardContent>

@@ -46,11 +46,19 @@ export function AppShell({
   const router = useRouter();
   const {
     channels,
+    socialAccounts,
     selectedChannelId,
+    selectedSocialAccountId,
     selectedChannel,
     setSelectedChannelId,
+    setSelectedSocialAccountId,
     supabaseConfigured,
   } = useChannelContext();
+
+  const visibleSocialAccounts =
+    selectedChannelId === "all"
+      ? socialAccounts
+      : socialAccounts.filter((s) => s.channel_id === selectedChannelId);
 
   async function handleSignOut() {
     if (!isSupabaseConfigured()) return;
@@ -166,6 +174,19 @@ export function AppShell({
                       ? "🟡"
                       : "🗄️"}{" "}
                     {ch.name}
+                  </option>
+                ))}
+              </Select>
+              <Select
+                aria-label="Seletor de perfil social"
+                value={selectedSocialAccountId}
+                onChange={(e) => setSelectedSocialAccountId(e.target.value)}
+                className="min-w-[200px] bg-zinc-900"
+              >
+                <option value="all">📱 Todos os perfis ({visibleSocialAccounts.length})</option>
+                {visibleSocialAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.platform.toUpperCase()} — {acc.profile_name || acc.account_handle || "Perfil"}
                   </option>
                 ))}
               </Select>

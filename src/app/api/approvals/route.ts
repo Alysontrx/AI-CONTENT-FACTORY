@@ -49,11 +49,19 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json();
-    const { approvalId, decision, reason } = body;
+    const { approvalId, decision, platformAccountId, reason } = body;
 
-    if (!approvalId || !["approve", "reject", "changes"].includes(decision)) {
+    if (
+      !approvalId ||
+      !["approve", "reject", "changes", "approve_one", "reject_one"].includes(
+        decision
+      )
+    ) {
       return NextResponse.json(
-        { error: "approvalId e decision (approve|reject|changes) são obrigatórios." },
+        {
+          error:
+            "approvalId e decision (approve|reject|changes|approve_one|reject_one) são obrigatórios.",
+        },
         { status: 400 }
       );
     }
@@ -61,6 +69,7 @@ export async function POST(request: Request) {
     const result = await processApprovalDecision(supabase, {
       approvalId,
       decision,
+      platformAccountId,
       profileId: user.id,
       reason,
     });

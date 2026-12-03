@@ -74,8 +74,15 @@ const EMPTY_SUMMARY: AnalyticsSummary = {
 };
 
 export default function DashboardPage() {
-  const { channels, selectedChannelId, selectedChannel, setSelectedChannelId } =
-    useChannelContext();
+  const {
+    channels,
+    socialAccounts,
+    selectedChannelId,
+    selectedSocialAccountId,
+    selectedChannel,
+    selectedSocialAccount,
+    setSelectedChannelId,
+  } = useChannelContext();
   const [days, setDays] = useState("30");
   const [summary, setSummary] = useState<AnalyticsSummary>(EMPTY_SUMMARY);
   const [dailySeries, setDailySeries] = useState<
@@ -89,6 +96,9 @@ export default function DashboardPage() {
       if (selectedChannelId !== "all") {
         params.set("channelId", selectedChannelId);
       }
+      if (selectedSocialAccountId !== "all") {
+        params.set("platformAccountId", selectedSocialAccountId);
+      }
       const res = await fetch(`/api/analytics?${params.toString()}`);
       if (!res.ok || !active) return;
       const data = await res.json();
@@ -100,7 +110,7 @@ export default function DashboardPage() {
     return () => {
       active = false;
     };
-  }, [selectedChannelId, days]);
+  }, [selectedChannelId, selectedSocialAccountId, days]);
 
   const kpis = [
     { label: "Total de Contas", value: String(summary.totalAccounts || channels.length), icon: Layers },
@@ -122,9 +132,11 @@ export default function DashboardPage() {
   return (
     <AppShell
       title={
-        selectedChannel
-          ? `Dashboard — ${selectedChannel.name}`
-          : "Dashboard Geral (Todas as Contas)"
+        selectedSocialAccount
+          ? `Perfil Social — ${selectedSocialAccount.profile_name || selectedSocialAccount.platform.toUpperCase()}`
+          : selectedChannel
+          ? `Nicho — ${selectedChannel.name}`
+          : `Dashboard Consolidado (${socialAccounts.length} Perfis Sociais)`
       }
       subtitle={
         selectedChannel

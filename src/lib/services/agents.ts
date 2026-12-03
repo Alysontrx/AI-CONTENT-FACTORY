@@ -244,7 +244,11 @@ export async function runAgentTask(
     let tokensUsed = 0;
 
     if (providerCheck.provider === "openai") {
-      const response = await fetch("https://api.openai.com/v1/chat/completions", {
+      const baseUrl = (
+        process.env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1"
+      ).replace(/\/+$/, "");
+
+      const response = await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
